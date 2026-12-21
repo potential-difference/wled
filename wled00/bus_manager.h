@@ -148,6 +148,7 @@ class Bus {
     virtual const String getCustomText() const                  { return String(); }
     virtual bool     appliesOwnGamma() const                    { return false; } // true if the bus applies gamma itself (skip 8-bit gamma32() in WS2812FX::show())
     virtual bool     needsSmoothRefresh() const                 { return false; } // true while the bus interpolates between realtime frames
+    virtual void     prepareSmooth()                            {}                // get ready for smooth realtime (called every loop)
 
     inline  bool     hasRGB() const                             { return _hasRgb; }
     inline  bool     hasWhite() const                           { return _hasWhite; }
@@ -271,6 +272,9 @@ class BusDigital : public Bus {
     void     estimateCurrent(); // estimate used current from summed colors
     void     applyBriLimit(uint8_t newBri);
     size_t   getBusSize() const override;
+    bool     appliesOwnGamma() const override;
+    bool     needsSmoothRefresh() const override;
+    void     prepareSmooth() override;
     bool isI2S(); // true if this bus uses I2S driver
     void begin() override;
     void cleanup();
@@ -289,6 +293,24 @@ class BusDigital : public Bus {
     uint16_t _milliAmpsLimit;
     uint32_t _colorSum; // total color value for the bus, updated in setPixelColor(), used to estimate current
     void    *_busPtr;
+
+    // smooth realtime on digital strips (arlsSmoothStrips): per pixel and channel, in 8.8 fixed point
+    // [from R,G,B,W | to R,G,B,W] (uint16) followed by one dither remainder per channel (uint8)
+    uint16_t *_smoothBuf;
+    uint8_t  *_smoothErr;
+    uint32_t _smoothFrameMicros;    // when the newest frame was shown
+    uint32_t _smoothFrameInterval;  // smoothed time between frames (us)
+    uint32_t _smoothLastShow;       // last refresh (us)
+    uint8_t  _smoothABLBri;         // brightness limit from ABL for the newest frame (255 = none)
+    bool     _smoothInterpolating;  // still moving from "from" to "to"
+    bool     _smoothNewFrame;       // setPixelColor() wrote a new frame since the last show()
+
+    bool     smoothSupported() const;
+    bool     smoothAllocate();
+    void     smoothShow();
+
+    static uint16_t _smoothGammaLut[257]; // 8-bit level -> 16-bit linear light, 257th entry is a guard
+    static float    _smoothLutGamma;      // gamma the table was built for (0 = not built)
 
     static uint16_t _milliAmpsTotal; // is overwitten/recalculated on each show()
 
@@ -309,6 +331,11 @@ class BusDigital : public Bus {
 constexpr uint32_t BUSPWM_SMOOTH_MIN_US     = 5000;    // faster than 200 fps: show frames as they come
 constexpr uint32_t BUSPWM_SMOOTH_MAX_US     = 150000;  // slower than ~7 fps: treat as a pause, no ramp
 constexpr uint32_t BUSPWM_SMOOTH_DEFAULT_US = 33333;   // until measured: 30 fps
+// smooth realtime on digital strips (arlsSmoothStrips)
+constexpr unsigned BUSDIGITAL_SMOOTH_MAX_LEDS     = 600;  // longer strips refresh too slowly for temporal dithering
+constexpr uint32_t BUSDIGITAL_SMOOTH_MIN_REFRESH_US = 2000; // refresh at most 500 times a second
+constexpr uint32_t BUSDIGITAL_SMOOTH_STEP_BLACK = 32;  // in-between steps of 1/8 level between 0 and 1
+constexpr uint32_t BUSDIGITAL_SMOOTH_STEP_LOW   = 8;   // 1/32 level between 1 and 8, finer above
 
 class BusPwm : public Bus {
   public:

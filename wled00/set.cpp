@@ -472,6 +472,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     arlsForceMaxBri = request->hasArg(F("FB"));
     arlsDisableGammaCorrection = request->hasArg(F("RG"));
     arlsSmoothPWM = request->hasArg(F("RS"));
+    arlsSmoothStrips = request->hasArg(F("RQ"));
     t = request->arg(F("WO")).toInt();
     if (t >= -255  && t <= 255) arlsOffset = t;
 

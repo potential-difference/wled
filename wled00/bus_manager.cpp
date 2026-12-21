@@ -133,6 +133,14 @@ BusDigital::BusDigital(const BusConfig &bc)
 , _milliAmpsPerLed(bc.milliAmpsPerLed)
 , _milliAmpsMax(bc.milliAmpsMax)
 , _driverType(bc.driverType) // Store driver preference (0=RMT, 1=I2S)
+, _smoothBuf(nullptr)
+, _smoothErr(nullptr)
+, _smoothFrameMicros(0)
+, _smoothFrameInterval(BUSPWM_SMOOTH_DEFAULT_US)
+, _smoothLastShow(0)
+, _smoothABLBri(255)
+, _smoothInterpolating(false)
+, _smoothNewFrame(false)
 {
   DEBUGBUS_PRINTLN(F("Bus: Creating digital bus."));
   if (!isDigital(bc.type) || !bc.count) { DEBUGBUS_PRINTLN(F("Not digial or empty bus!")); return; }
@@ -208,6 +216,7 @@ void BusDigital::estimateCurrent() {
 void BusDigital::applyBriLimit(uint8_t newBri) {
   // a newBri of 0 means calculate per-bus brightness limit
   _NPBbri = 255; // reset, intermediate value is set below, final value is calculated in bus::show()
+  _smoothABLBri = 255;
   if (newBri == 0) {
     if (_milliAmpsLimit == 0 || _milliAmpsTotal == 0) return; // ABL not used for this bus
     newBri = 255;
@@ -224,7 +233,10 @@ void BusDigital::applyBriLimit(uint8_t newBri) {
     }
   }
 
-  if (newBri < 255) {
+  if (newBri < 255 && appliesOwnGamma()) {
+    _NPBbri = newBri;
+    _smoothABLBri = newBri; // smooth realtime repaints every pixel in show() and applies it there
+  } else if (newBri < 255) {
     _NPBbri = newBri; // store value so it can be updated in show() (must be updated even if ABL is not used)
     uint16_t wwcw = 0;
     unsigned hwLen = _len;
@@ -248,6 +260,7 @@ void BusDigital::applyBriLimit(uint8_t newBri) {
 
 void BusDigital::show() {
   if (!_valid) return;
+  if (appliesOwnGamma()) { smoothShow(); return; }
   _NPBbri = (_NPBbri * _bri) / 255;      // total applied brightness for use in restoreColorLossy (see applyBriLimit())
   PolyBus::show(_busPtr, _iType, _skip); // faster if buffer consistency is not important (no skipped LEDs)
 }
@@ -266,6 +279,99 @@ void BusDigital::setStatusPixel(uint32_t c) {
   }
 }
 
+// ---- smooth realtime on digital strips (arlsSmoothStrips) ----
+// Like Fadecandy: while realtime data (e.g. DNRGB over UDP) drives the strip, every pixel moves in a straight
+// line from the last frame to the newest one, gamma is applied at 16 bits and the result is dithered in time
+// back to 8 bits. The main loop re-shows the strip hundreds of times a second (BusManager::refreshSmooth()),
+// so the remainders add up to in-between levels that 8-bit strips cannot show directly. This gives smooth
+// fades at low brightness instead of visible steps.
+
+uint16_t BusDigital::_smoothGammaLut[257];
+float    BusDigital::_smoothLutGamma = 0.0f;
+
+// 8-bit RGB(W) types without CCT; 16-bit chips already have the resolution and single channel ICs share pixels
+bool BusDigital::smoothSupported() const {
+  return !hasCCT() && !is16bit() && _type != TYPE_WS2812_1CH_X3 && _len <= BUSDIGITAL_SMOOTH_MAX_LEDS;
+}
+
+// called every loop: get the buffers ready before the first realtime frame, so no frame is half handled
+void BusDigital::prepareSmooth() {
+  if (!_smoothBuf && _valid && arlsSmoothStrips && realtimeMode != REALTIME_MODE_INACTIVE && smoothSupported()) smoothAllocate();
+}
+
+bool BusDigital::smoothAllocate() {
+  if (_smoothBuf) return true;
+  // 8 x uint16 (from/to RGBW) + 4 x uint8 (dither remainders) per pixel
+  _smoothBuf = static_cast<uint16_t*>(d_calloc(_len, 8 * sizeof(uint16_t) + 4));
+  if (!_smoothBuf) { DEBUGBUS_PRINTLN(F("Smooth realtime: out of memory.")); return false; }
+  _smoothErr = reinterpret_cast<uint8_t*>(_smoothBuf + _len * 8);
+  return true;
+}
+
+// true while realtime data drives this strip and smoothing is on: skip 8-bit gamma32(), store frames for smoothShow()
+bool BusDigital::appliesOwnGamma() const {
+  return arlsSmoothStrips && realtimeMode != REALTIME_MODE_INACTIVE && _valid && _smoothBuf;
+}
+
+// dithering needs continuous refresh, also when the picture is still; rate limited, and never waits for the driver
+bool BusDigital::needsSmoothRefresh() const {
+  return appliesOwnGamma() && micros() - _smoothLastShow >= BUSDIGITAL_SMOOTH_MIN_REFRESH_US && canShow();
+}
+
+void BusDigital::smoothShow() {
+  const uint32_t nowUs = micros();
+  if (_smoothNewFrame) { // start the ramp towards the frame that setPixelColor() just stored
+    _smoothNewFrame = false;
+    _NPBbri = (_NPBbri * _bri) / 255; // as in show(), for getPixelColor()
+    const uint32_t gapUs = nowUs - _smoothFrameMicros;
+    const bool ramp = gapUs >= BUSPWM_SMOOTH_MIN_US && gapUs <= BUSPWM_SMOOTH_MAX_US; // else first frame, or the source paused
+    if (ramp) _smoothFrameInterval = (_smoothFrameInterval * 3 + gapUs) / 4; // follow the source's frame rate
+    _smoothFrameMicros = nowUs;
+    _smoothInterpolating = ramp;
+  }
+  _smoothLastShow = nowUs;
+
+  // gamma table (16-bit output), rebuilt when the gamma setting changes
+  const bool useGamma = gammaCorrectCol && !arlsDisableGammaCorrection;
+  const float g = useGamma ? gammaCorrectVal : 1.0f;
+  if (g != _smoothLutGamma) {
+    for (unsigned i = 0; i < 256; i++) _smoothGammaLut[i] = (uint16_t)(powf(i / 255.0f, g) * 65535.0f + 0.5f);
+    _smoothGammaLut[256] = 65535;
+    _smoothLutGamma = g;
+  }
+
+  const uint32_t elapsed = nowUs - _smoothFrameMicros;
+  const uint32_t t = (!_smoothInterpolating || elapsed >= _smoothFrameInterval) ? 65536U : (uint32_t)(((uint64_t)elapsed << 16) / _smoothFrameInterval);
+  if (t >= 65536U) _smoothInterpolating = false;
+  const uint32_t scale = ((uint32_t)_bri * _smoothABLBri) / 255 + 1; // 1-256: brightness and current limit
+  const unsigned numCh = hasWhite() ? 4 : 3;
+
+  for (unsigned pix = 0; pix < _len; pix++) {
+    uint16_t *px  = _smoothBuf + pix * 8;
+    uint8_t  *err = _smoothErr + pix * 4;
+    uint8_t out[4] = {0, 0, 0, 0};
+    for (unsigned ch = 0; ch < numCh; ch++) {
+      const int32_t from = px[ch], to = px[4+ch];
+      const uint32_t v = from + (int32_t)(((int64_t)(to - from) * (int64_t)t) >> 16); // 8.8 fixed point, 0-65280
+      const uint32_t idx = v >> 8, frac = v & 0xFF;
+      const uint32_t lin = (_smoothGammaLut[idx] * (256 - frac) + _smoothGammaLut[idx+1] * frac) >> 8; // 0-65535
+      uint32_t target = (lin * scale) >> 8; // 8.8 fixed point output level
+      // coarser in-between steps near black: a slow 0/1 pattern there reads as flicker, higher up it can't be seen
+      if (target < 256)       target = (target + (BUSDIGITAL_SMOOTH_STEP_BLACK/2)) & ~(BUSDIGITAL_SMOOTH_STEP_BLACK-1);
+      else if (target < 2048) target = (target + (BUSDIGITAL_SMOOTH_STEP_LOW/2)) & ~(BUSDIGITAL_SMOOTH_STEP_LOW-1);
+      const uint32_t acc = target + err[ch]; // add what earlier refreshes could not show
+      uint32_t o = acc >> 8;
+      if (o > 255) o = 255;
+      err[ch] = (o == 255) ? 0 : (acc & 0xFF);
+      out[ch] = o;
+    }
+    const unsigned hwPix = pix + _skip;
+    const uint8_t co = _colorOrderMap.getPixelColorOrder(hwPix+_start, _colorOrder);
+    PolyBus::setPixelColor(_busPtr, _iType, hwPix, RGBW32(out[0], out[1], out[2], out[3]), co, 0);
+  }
+  PolyBus::show(_busPtr, _iType, _skip);
+}
+
 // note: using WLED_O2_ATTR makes this function ~7% faster at the expense of 600 bytes of flash
 void IRAM_ATTR BusDigital::setPixelColor(unsigned pix, uint32_t c) {
   if (!_valid) return;
@@ -273,6 +379,35 @@ void IRAM_ATTR BusDigital::setPixelColor(unsigned pix, uint32_t c) {
   uint8_t cctWW = 0, cctCW = 0;
   uint16_t wwcw = 0;
   if (hasWhite()) c = autoWhiteCalc(c, cctWW, cctCW);
+
+  if (appliesOwnGamma()) {
+    // smooth realtime: remember the new frame; gamma, brightness and dithering are applied in smoothShow()
+    if (_reversed) pix = _len - pix -1;
+    if (pix >= _len) return;
+    const uint32_t nowUs = micros();
+    const uint32_t elapsed = nowUs - _smoothFrameMicros;
+    const uint32_t t = (!_smoothInterpolating || elapsed >= _smoothFrameInterval) ? 65536U : (uint32_t)(((uint64_t)elapsed << 16) / _smoothFrameInterval);
+    uint16_t *px = _smoothBuf + pix * 8;
+    const uint8_t newVal[4] = { R(c), G(c), B(c), W(c) };
+    const unsigned numCh = hasWhite() ? 4 : 3;
+    for (unsigned ch = 0; ch < numCh; ch++) {
+      const int32_t from = px[ch], to = px[4+ch];
+      px[ch]   = from + (int32_t)(((int64_t)(to - from) * (int64_t)t) >> 16); // what is shown now becomes the start of the next ramp
+      px[4+ch] = newVal[ch] << 8;
+    }
+    if (BusManager::_useABL) { // estimate current from gamma corrected, dimmed values (as below)
+      unsigned sum = 0, maxRGB = 0;
+      for (unsigned ch = 0; ch < numCh; ch++) {
+        unsigned v = ((_smoothGammaLut[newVal[ch]] >> 8) * _bri) / 255;
+        if (ch < 3 && v > maxRGB) maxRGB = v;
+        sum += v;
+      }
+      _colorSum += (_milliAmpsPerLed < 255) ? sum : maxRGB;
+    }
+    _smoothNewFrame = true;
+    return;
+  }
+
   c = color_fade(c, _bri, true); // apply brightness
 
   if (hasCCT()) {
@@ -386,6 +521,9 @@ void BusDigital::begin() {
 void BusDigital::cleanup() {
   DEBUGBUS_PRINTLN(F("Digital Cleanup."));
   PolyBus::cleanup(_busPtr, _iType);
+  if (_smoothBuf) d_free(_smoothBuf);
+  _smoothBuf = nullptr;
+  _smoothErr = nullptr; // same allocation
   _iType = I_NONE;
   _valid = false;
   _busPtr = nullptr;
@@ -1435,6 +1573,7 @@ void IRAM_ATTR BusManager::setPixelColor(unsigned pix, uint32_t c, bool applyGam
 // keep buses that interpolate between realtime frames moving (called every main loop iteration)
 void BusManager::refreshSmooth() {
   for (auto &bus : busses) {
+    bus->prepareSmooth();
     if (bus->needsSmoothRefresh()) bus->show();
   }
 }
