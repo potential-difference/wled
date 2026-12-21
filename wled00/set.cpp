@@ -471,6 +471,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     if (t > 99  && t <= 65000) realtimeTimeoutMs = t;
     arlsForceMaxBri = request->hasArg(F("FB"));
     arlsDisableGammaCorrection = request->hasArg(F("RG"));
+    arlsSmoothPWM = request->hasArg(F("RS"));
     t = request->arg(F("WO")).toInt();
     if (t >= -255  && t <= 255) arlsOffset = t;
 

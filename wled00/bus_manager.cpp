@@ -422,6 +422,10 @@ void BusDigital::cleanup() {
 BusPwm::BusPwm(const BusConfig &bc)
 : Bus(bc.type, bc.start, bc.autoWhite, 1, bc.reversed, bc.refreshReq) // hijack Off refresh flag to indicate usage of dithering
 {
+  for (unsigned i = 0; i < OUTPUT_MAX_PINS; i++) _data[i] = 0, _fromVal[i] = 0.0f, _toVal[i] = 0.0f;
+  _frameMicros = 0;
+  _frameInterval = BUSPWM_SMOOTH_DEFAULT_US;
+  _interpolating = false;
   if (!isPWM(bc.type)) return;
   const unsigned numPins = numPWMPins(bc.type);
   [[maybe_unused]] const bool dithering = _needsRefresh;
@@ -505,6 +509,38 @@ void BusPwm::setPixelColor(unsigned pix, uint32_t c) {
       _data[0] = r; _data[1] = g; _data[2] = b;
       break;
   }
+
+  // smooth realtime: start a new in-between ramp from what is shown now towards the new frame
+  const unsigned numPins = numPWMPins(_type);
+  const uint32_t nowUs = micros();
+  const uint32_t gapUs = nowUs - _frameMicros;
+  const bool smooth = appliesOwnGamma() && realtimeMode != REALTIME_MODE_INACTIVE;
+  const bool ramp = smooth && gapUs >= BUSPWM_SMOOTH_MIN_US && gapUs <= BUSPWM_SMOOTH_MAX_US; // too long a gap: first frame, or the source paused
+  if (ramp) _frameInterval = (_frameInterval * 3 + gapUs) / 4; // follow the source's frame rate (moving average)
+  for (unsigned i = 0; i < numPins; i++) {
+    _fromVal[i] = ramp ? currentSmoothValue(i, nowUs) : float(_data[i]);
+    _toVal[i]   = _data[i];
+  }
+  _frameMicros = nowUs;
+  _interpolating = ramp;
+}
+
+// true if this output does smooth realtime (gamma at full PWM resolution + in-between frames)
+bool BusPwm::appliesOwnGamma() const {
+  return arlsSmoothPWM && (_type == TYPE_ANALOG_1CH || _type == TYPE_ANALOG_3CH || _type == TYPE_ANALOG_4CH);
+}
+
+// true while an in-between ramp is running, so the main loop keeps re-showing this output
+bool BusPwm::needsSmoothRefresh() const {
+  return _valid && _interpolating;
+}
+
+// channel value (0-255, fractional) at time nowUs, on the straight ramp between the last two frames
+float BusPwm::currentSmoothValue(unsigned i, uint32_t nowUs) const {
+  if (!_interpolating) return _toVal[i];
+  const uint32_t elapsed = nowUs - _frameMicros;
+  if (elapsed >= _frameInterval) return _toVal[i];
+  return _fromVal[i] + (_toVal[i] - _fromVal[i]) * (float(elapsed) / float(_frameInterval));
 }
 
 //does no index check
@@ -546,13 +582,27 @@ void BusPwm::show() {
   // use CIE brightness formula (linear + cubic) to approximate human eye perceived brightness
   // see: https://en.wikipedia.org/wiki/Lightness
   unsigned pwmBri = _bri;
+  float pwmBriF;                                       // same as pwmBri, without rounding (used by smooth realtime)
   if (pwmBri < 21) {                                   // linear response for values [0-20]
+    pwmBriF = float(pwmBri * maxBri) / 2300.0f;
     pwmBri = (pwmBri * maxBri + 2300 / 2) / 2300 ;     // adding '0.5' before division for correct rounding, 2300 gives a good match to CIE curve
   } else {                                             // cubic response for values [21-255]
     float temp = float(pwmBri + 41) / float(255 + 41); // 41 is to match offset & slope to linear part
     temp = temp * temp * temp * (float)maxBri;
+    pwmBriF = temp;
     pwmBri = (unsigned)temp;                           // pwmBri is in range [0-maxBri] C
   }
+
+  // smooth realtime: channel values come from the in-between ramp and gamma is applied here at full
+  // PWM resolution (WS2812FX::show() skips its 8-bit gamma32() for this bus). The LEDC duty register
+  // has 4 fractional bits that the hardware dithers over successive PWM periods; use them.
+  const bool smooth = appliesOwnGamma();
+  const bool smoothGamma = smooth && gammaCorrectCol && !(realtimeMode && arlsDisableGammaCorrection);
+  const uint32_t nowUs = micros();
+  if (_interpolating && nowUs - _frameMicros >= _frameInterval) _interpolating = false; // ramp finished, this is its last step
+  #ifndef ESP8266
+  const unsigned fracBits = dithering ? 0 : 4; // fractional duty bits free for us (WLED's dithering mode already uses them)
+  #endif
 
   [[maybe_unused]] unsigned hPoint = 0;  // phase shift (0 - maxBri)
   // we will be phase shifting every channel by previous pulse length (plus dead time if required)
@@ -563,6 +613,22 @@ void BusPwm::show() {
   // also mandatory that both channels use the same timer (pinManager takes care of that).
   for (unsigned i = 0; i < numPins; i++) {
     unsigned duty = (_data[i] * pwmBri) / 255;
+    unsigned dutyFrac = 0; // fractional part of duty in 1/16 steps (smooth realtime only)
+    if (smooth) {
+      float level = currentSmoothValue(i, nowUs) / 255.0f;
+      if (smoothGamma && level > 0.0f) level = powf(level, gammaCorrectVal);
+      float dutyF = level * pwmBriF;
+      if (dutyF < 0.0f) dutyF = 0.0f;
+      if (dutyF > float(maxBri)) dutyF = float(maxBri);
+      #ifndef ESP8266
+      const unsigned scaled = (unsigned)(dutyF * float(1U << fracBits) + 0.5f); // duty with fractional bits
+      duty = scaled >> fracBits;
+      dutyFrac = scaled & ((1U << fracBits) - 1U);
+      #else
+      duty = (unsigned)(dutyF + 0.5f);
+      #endif
+      if (_reversed) dutyFrac = 0; // reversed output: whole steps only (duty is flipped below)
+    }
     unsigned deadTime = 0;
 
     if (_type == TYPE_ANALOG_2CH && Bus::_cctBlend <= 0) {
@@ -586,7 +652,7 @@ void BusPwm::show() {
     unsigned ch = channel%8;  // group channel
     // directly write to LEDC struct as there is no HAL exposed function for dithering
     // duty has 20 bit resolution with 4 fractional bits (24 bits in total)
-    LEDC.channel_group[gr].channel[ch].duty.duty = duty << ((!dithering)*4);  // lowest 4 bits are used for dithering, shift by 4 bits if not using dithering
+    LEDC.channel_group[gr].channel[ch].duty.duty = (duty << ((!dithering)*4)) | dutyFrac;  // lowest 4 bits are used for dithering, shift by 4 bits if not using dithering
     LEDC.channel_group[gr].channel[ch].hpoint.hpoint = hPoint >> bitShift;    // hPoint is at _depth resolution (needs shifting if dithering)
     ledc_update_duty((ledc_mode_t)gr, (ledc_channel_t)ch);
     #endif
@@ -1355,6 +1421,21 @@ void IRAM_ATTR BusManager::setPixelColor(unsigned pix, uint32_t c) {
   for (auto &bus : busses) {
     if (!bus->containsPixel(pix)) continue;
     bus->setPixelColor(pix - bus->getStart(), c);
+  }
+}
+
+// as above, but applies 8-bit gamma32() only to buses that don't apply gamma themselves
+void IRAM_ATTR BusManager::setPixelColor(unsigned pix, uint32_t c, bool applyGamma) {
+  for (auto &bus : busses) {
+    if (!bus->containsPixel(pix)) continue;
+    bus->setPixelColor(pix - bus->getStart(), (applyGamma && !bus->appliesOwnGamma()) ? gamma32(c) : c);
+  }
+}
+
+// keep buses that interpolate between realtime frames moving (called every main loop iteration)
+void BusManager::refreshSmooth() {
+  for (auto &bus : busses) {
+    if (bus->needsSmoothRefresh()) bus->show();
   }
 }
 

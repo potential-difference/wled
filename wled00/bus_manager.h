@@ -146,6 +146,8 @@ class Bus {
     virtual uint8_t  getDriverType() const                      { return 0; } // Default to RMT (0) for non-digital buses
     virtual size_t   getBusSize() const                         { return sizeof(Bus); } // currently unused
     virtual const String getCustomText() const                  { return String(); }
+    virtual bool     appliesOwnGamma() const                    { return false; } // true if the bus applies gamma itself (skip 8-bit gamma32() in WS2812FX::show())
+    virtual bool     needsSmoothRefresh() const                 { return false; } // true while the bus interpolates between realtime frames
 
     inline  bool     hasRGB() const                             { return _hasRgb; }
     inline  bool     hasWhite() const                           { return _hasWhite; }
@@ -303,6 +305,11 @@ class BusDigital : public Bus {
 };
 
 
+// smooth realtime on PWM outputs (arlsSmoothPWM): accepted time between realtime frames for in-between ramps
+constexpr uint32_t BUSPWM_SMOOTH_MIN_US     = 5000;    // faster than 200 fps: show frames as they come
+constexpr uint32_t BUSPWM_SMOOTH_MAX_US     = 150000;  // slower than ~7 fps: treat as a pause, no ramp
+constexpr uint32_t BUSPWM_SMOOTH_DEFAULT_US = 33333;   // until measured: 30 fps
+
 class BusPwm : public Bus {
   public:
     BusPwm(const BusConfig &bc);
@@ -314,6 +321,8 @@ class BusPwm : public Bus {
     uint16_t getFrequency() const override { return _frequency; }
     size_t   getBusSize() const override   { return sizeof(BusPwm); }
     void show() override;
+    bool appliesOwnGamma() const override;
+    bool needsSmoothRefresh() const override;
     inline void cleanup() { deallocatePins(); }
 
     static std::vector<LEDType> getLEDTypes();
@@ -321,6 +330,14 @@ class BusPwm : public Bus {
   private:
     uint8_t _pins[OUTPUT_MAX_PINS];
     uint8_t _data[OUTPUT_MAX_PINS];
+    // smooth realtime (arlsSmoothPWM): channel values 0-255 as float, interpolated between frames
+    float    _fromVal[OUTPUT_MAX_PINS];  // value shown when the newest frame arrived
+    float    _toVal[OUTPUT_MAX_PINS];    // value of the newest frame
+    uint32_t _frameMicros;               // arrival time of the newest frame
+    uint32_t _frameInterval;             // smoothed time between frames (us)
+    bool     _interpolating;             // still moving towards _toVal
+
+    float currentSmoothValue(unsigned i, uint32_t nowUs) const;
     #ifdef ARDUINO_ARCH_ESP32
     uint8_t _ledcStart;
     #endif
@@ -562,6 +579,8 @@ namespace BusManager {
   [[gnu::hot]] void     setPixelColor(unsigned pix, uint32_t c);
   [[gnu::hot]] uint32_t getPixelColor(unsigned pix);
   void        show();
+  void        refreshSmooth();             // re-show buses that are interpolating between realtime frames (call every loop)
+  [[gnu::hot]] void setPixelColor(unsigned pix, uint32_t c, bool applyGamma); // applies gamma32() unless the bus does it itself
   bool        canAllShow();
   inline void setStatusPixel(uint32_t c) { for (auto &bus : busses) bus->setStatusPixel(c);}
   inline void setBrightness(uint8_t b)   { for (auto &bus : busses) bus->setBrightness(b); }
