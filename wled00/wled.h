@@ -390,6 +390,7 @@ WLED_GLOBAL uint8_t txPower _INIT(WIFI_POWER_19_5dBm);
   #else
     WLED_GLOBAL int ethernetType _INIT(WLED_ETH_NONE);             // use none for ethernet board type if default not defined
   #endif
+WLED_GLOBAL bool ethernetOnly _INIT(true);                         // keep WiFi off while Ethernet is working (WiFi stays the backup)
 #endif
 
 // LED CONFIG
@@ -1065,6 +1066,7 @@ public:
   void handleConnection();
   void initAP(bool resetAP = false);
   void initConnection();
+  bool ethernetReplacesWiFi();
   void initInterfaces();
   #if defined(STATUSLED)
   void handleStatusLED();

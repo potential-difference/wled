@@ -678,8 +678,20 @@ void WLED::initAP(bool resetAP)
   apActive = true;
 }
 
+// true while Ethernet has a link and an IP, so WiFi should stay off. Both can have the same static IP,
+// and with both up it is undefined which one the traffic takes.
+bool WLED::ethernetReplacesWiFi()
+{
+#if defined(ARDUINO_ARCH_ESP32) && defined(WLED_USE_ETHERNET)
+  return ethernetOnly && apBehavior != AP_BEHAVIOR_ALWAYS && Network.isEthernet();
+#else
+  return false;
+#endif
+}
+
 void WLED::initConnection()
 {
+  NET_LOG("initConnection");
   DEBUG_PRINTF_P(PSTR("initConnection() called @ %lus.\n"), millis()/1000);
   #ifdef WLED_ENABLE_WEBSOCKETS
   ws.onEvent(wsEvent);
@@ -718,6 +730,13 @@ void WLED::initConnection()
   }
 
   lastReconnectAttempt = millis();
+
+  // Ethernet can already be up on the first call after boot. ETH_DISCONNECTED brings us back here to start WiFi.
+  if (ethernetReplacesWiFi()) {
+    DEBUG_PRINTLN(F("Ethernet is up, WiFi stays off."));
+    NET_LOG("WiFi not started, Ethernet is up");
+    return;
+  }
 
   if (!WLED_WIFI_CONFIGURED) {
     DEBUG_PRINTLN(F("No connection configured."));
@@ -880,9 +899,19 @@ void WLED::handleConnection()
   #endif
   const bool wifiConfigured = WLED_WIFI_CONFIGURED;
 
+  // WiFi was started before Ethernet got its link (or IP): switch it off again
+  const bool ethernetInUse = ethernetReplacesWiFi();
+#ifdef ARDUINO_ARCH_ESP32
+  if (ethernetInUse && !forceReconnect && (WiFi.getMode() & WIFI_MODE_STA)) {
+    DEBUG_PRINTLN(F("Ethernet is up, switching WiFi off."));
+    NET_LOG("WiFi switched off, Ethernet is up");
+    WiFi.disconnect(true);
+  }
+#endif
+
   // ignore connection handling if WiFi is configured and scan still running
   // or within first 2s if WiFi is not configured or AP is always active
-  if ((wifiConfigured && multiWiFi.size() > 1 && WiFi.scanComplete() < 0) || (now < 2000 && (!wifiConfigured || apBehavior == AP_BEHAVIOR_ALWAYS)))
+  if ((wifiConfigured && !ethernetInUse && multiWiFi.size() > 1 && WiFi.scanComplete() < 0) || (now < 2000 && (!wifiConfigured || apBehavior == AP_BEHAVIOR_ALWAYS)))
     return;
 
   if (lastReconnectAttempt == 0 || forceReconnect) {

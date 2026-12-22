@@ -798,6 +798,10 @@ void serializeInfo(JsonObject root)
     }
   }
 
+#ifdef WLED_NET_LOG
+  netLogToJson(root.createNestedArray(F("netlog")));
+#endif
+
   JsonObject wifi_info = root.createNestedObject(F("wifi"));
   wifi_info[F("bssid")] = WiFi.BSSIDstr();
   int qrssi = WiFi.RSSI();

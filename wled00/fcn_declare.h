@@ -305,6 +305,13 @@ void espNowReceiveCB(uint8_t* address, uint8_t* data, uint8_t len, signed int rs
 
 //network.cpp
 bool initEthernet(); // result is informational
+#ifdef WLED_NET_LOG
+void netLog(const char* what);      // test builds: remember when connections come and go
+void netLogToJson(JsonArray log);
+#define NET_LOG(x) netLog(x)
+#else
+#define NET_LOG(x)
+#endif
 int  getSignalQuality(int rssi);
 void fillMAC2Str(char *str, const uint8_t *mac);
 void fillStr2MAC(uint8_t *mac, const char *str);

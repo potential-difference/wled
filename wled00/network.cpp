@@ -1,6 +1,9 @@
 #include "wled.h"
 #include "fcn_declare.h"
 #include "wled_ethernet.h"
+#ifdef WLED_NET_LOG
+  #include <atomic>
+#endif
 
 
 #if defined(ARDUINO_ARCH_ESP32) && defined(WLED_USE_ETHERNET)
@@ -195,6 +198,7 @@ bool initEthernet()
 
   DEBUG_PRINTF_P(PSTR("initE: Attempting ETH config: %d\n"), ethernetType);
 
+  NET_LOG("Ethernet starting");
   // Ethernet initialization should only succeed once -- else reboot required
   ethernet_settings es = ethernetBoards[ethernetType];
   managed_pin_type pinsToAllocate[10] = {
@@ -410,6 +414,31 @@ void installIPv6RABlocker() {
 #endif
 
 //handle Ethernet connection event
+#ifdef WLED_NET_LOG
+// The first connection events after boot with their time, shown in /json/info as "netlog".
+// Called from the event task as well as the main loop, so each caller claims its own slot first.
+constexpr unsigned NET_LOG_SIZE = 32;
+static struct { uint32_t ms; const char* what; } netLogEntries[NET_LOG_SIZE];
+static std::atomic<unsigned> netLogCount{0};
+
+void netLog(const char* what)
+{
+  const unsigned slot = netLogCount.fetch_add(1);
+  if (slot >= NET_LOG_SIZE) return;
+  netLogEntries[slot].ms = millis();
+  netLogEntries[slot].what = what;
+}
+
+void netLogToJson(JsonArray log)
+{
+  const unsigned count = min(netLogCount.load(), NET_LOG_SIZE);
+  for (unsigned i = 0; i < count; i++) {
+    if (!netLogEntries[i].what) continue;
+    log.add(String(netLogEntries[i].ms) + " " + netLogEntries[i].what);
+  }
+}
+#endif
+
 void WiFiEvent(WiFiEvent_t event)
 {
   switch (event) {
@@ -429,9 +458,11 @@ void WiFiEvent(WiFiEvent_t event)
     case ARDUINO_EVENT_WIFI_STA_CONNECTED:
       // followed by IDLE and SCAN_DONE
       DEBUG_PRINTF_P(PSTR("WiFi-E: Connected! @ %lus\n"), millis()/1000);
+      NET_LOG("WiFi connected");
       wasConnected = true;
       break;
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+      NET_LOG("WiFi disconnected");
       if (wasConnected && interfacesInited) {
         DEBUG_PRINTF_P(PSTR("WiFi-E: Disconnected! @ %lus\n"), millis()/1000);
         if (interfacesInited && multiWiFi.size() > 1 && WiFi.scanComplete() >= 0) {
@@ -459,6 +490,7 @@ void WiFiEvent(WiFiEvent_t event)
     case ARDUINO_EVENT_ETH_CONNECTED:
       {
       DEBUG_PRINTLN(F("ETH-E: Connected"));
+      NET_LOG("Ethernet link up");
       if (!apActive) {
         WiFi.disconnect(true); // disable WiFi entirely
       }
@@ -470,6 +502,7 @@ void WiFiEvent(WiFiEvent_t event)
       }
     case ARDUINO_EVENT_ETH_DISCONNECTED:
       DEBUG_PRINTLN(F("ETH-E: Disconnected"));
+      NET_LOG("Ethernet link down");
       // This doesn't really affect ethernet per se,
       // as it's only configured once.  Rather, it
       // may be necessary to reconnect the WiFi when
