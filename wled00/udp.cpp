@@ -667,6 +667,7 @@ void setRealtimePixel(uint16_t i, byte r, byte g, byte b, byte w)
 {
   unsigned pix = i + arlsOffset;
   strip.setRealtimePixelColor(pix, RGBW32(r,g,b,w));
+  realtime16Off(); // 8-bit data replaces any 16-bit frame
 }
 
 /*********************************************************************************************\

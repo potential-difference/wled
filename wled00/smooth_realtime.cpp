@@ -183,4 +183,36 @@ void initSmoothServer() {
     request->send_P(200, FPSTR(CONTENT_TYPE_HTML), smoothPage);
   });
 }
+
+// ---- 16-bit realtime pixels (DDP with 16 bits per channel) ----
+// Kept beside WLED's 8-bit frame: buses that can use more than 8 bits (strips with smooth realtime on)
+// take them in WS2812FX::show(), all others get the 8-bit copy.
+namespace {
+  uint16_t *rt16 = nullptr;    // 4 x uint16 (R, G, B, W) per LED
+  unsigned  rt16Len = 0;
+  bool      rt16Active = false; // the newest realtime frame came with 16 bits
+}
+
+void setRealtimePixel16(uint16_t i, uint16_t r, uint16_t g, uint16_t b, uint16_t w) {
+  const unsigned pix = i + arlsOffset;
+  strip.setRealtimePixelColor(pix, RGBW32(r >> 8, g >> 8, b >> 8, w >> 8)); // 8-bit copy (UI, other buses)
+  if (useMainSegmentOnly) return; // segment mapping is done in 8 bits
+  const unsigned total = strip.getLengthTotal();
+  if (pix >= total) return;
+  if (!rt16 || rt16Len != total) {
+    if (rt16) d_free(rt16);
+    rt16 = static_cast<uint16_t*>(d_calloc(total, 4 * sizeof(uint16_t)));
+    rt16Len = rt16 ? total : 0;
+    if (!rt16) return;
+  }
+  uint16_t *p = rt16 + pix * 4;
+  p[0] = r; p[1] = g; p[2] = b; p[3] = w;
+  rt16Active = true;
+}
+
+const uint16_t* realtimePixel16(unsigned i) {
+  return (rt16Active && realtimeMode != REALTIME_MODE_INACTIVE && i < rt16Len) ? rt16 + i * 4 : nullptr;
+}
+
+void realtime16Off() { rt16Active = false; }
 // AI: end

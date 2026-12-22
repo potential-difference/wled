@@ -319,6 +319,26 @@ bool BusDigital::needsSmoothRefresh() const {
   return appliesOwnGamma() && micros() - _smoothLastShow >= smoothSettings.minRefreshUs && canShow();
 }
 
+// 16-bit realtime input (0-65535 per channel): straight into the smoothing buffers, gamma and dithering as usual.
+// Only plain RGB(W) data: with CCT correction or auto white the 8-bit path does those calculations.
+bool BusDigital::setPixelColor16(unsigned pix, const uint16_t *rgbw) {
+  if (!appliesOwnGamma() || Bus::_cct >= 1900 || (hasWhite() && (Bus::_gAWM < AW_GLOBAL_DISABLED ? Bus::_gAWM : _autoWhiteMode) != RGBW_MODE_MANUAL_ONLY)) return false;
+  uint16_t v[4];
+  for (unsigned ch = 0; ch < 4; ch++) v[ch] = rgbw[ch] - (rgbw[ch] >> 8); // 0-65535 -> 0-65280 (8.8 fixed point)
+  if (BusManager::_useABL) { // estimate current as in setPixelColor()
+    unsigned sum = 0, maxRGB = 0;
+    const unsigned numCh = hasWhite() ? 4 : 3;
+    for (unsigned ch = 0; ch < numCh; ch++) {
+      unsigned val = ((_smoothGammaLut[v[ch] >> 8] >> 8) * _bri) / 255;
+      if (ch < 3 && val > maxRGB) maxRGB = val;
+      sum += val;
+    }
+    _colorSum += (_milliAmpsPerLed < 255) ? sum : maxRGB;
+  }
+  setSmoothTarget16(pix, v);
+  return true;
+}
+
 // test fade with more than 8 bits: write targets (8.8 fixed point, 0-65280) straight into the ramp buffer
 void BusDigital::setSmoothTarget16(unsigned pix, const uint16_t *rgbw) {
   if (!appliesOwnGamma() || pix >= _len) return;
@@ -1593,6 +1613,16 @@ void IRAM_ATTR BusManager::setPixelColor(unsigned pix, uint32_t c, bool applyGam
   for (auto &bus : busses) {
     if (!bus->containsPixel(pix)) continue;
     bus->setPixelColor(pix - bus->getStart(), (applyGamma && !bus->appliesOwnGamma()) ? gamma32(c) : c);
+  }
+}
+
+// 16-bit realtime pixel (e.g. DDP with 16 bits per channel): buses that can use it take it, the rest get the 8-bit c
+void BusManager::setPixelColor16(unsigned pix, uint32_t c, const uint16_t *rgbw, bool applyGamma) {
+  for (auto &bus : busses) {
+    if (!bus->containsPixel(pix)) continue;
+    const unsigned p = pix - bus->getStart();
+    if (bus->setPixelColor16(p, rgbw)) continue;
+    bus->setPixelColor(p, (applyGamma && !bus->appliesOwnGamma()) ? gamma32(c) : c);
   }
 }
 

@@ -53,11 +53,13 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
 
   unsigned ddpChannelsPerLed = 3; // default to RGB
   if ((p->dataType & 0b00111000)>>3 == 0b011) ddpChannelsPerLed = 4; // RGBW data type (see DDP protocol definition)
+  const bool ddp16 = (p->dataType & 0b00000111) == 0b100; // 16 bits per channel (big-endian)
+  const unsigned ddpBytesPerLed = ddpChannelsPerLed * (ddp16 ? 2 : 1);
 
-  uint32_t start =  htonl(p->channelOffset) / ddpChannelsPerLed;
+  uint32_t start =  htonl(p->channelOffset) / ddpBytesPerLed;
   start += DMXAddress / ddpChannelsPerLed;
   uint16_t dataLen = htons(p->dataLen);
-  unsigned stop = start + dataLen / ddpChannelsPerLed;
+  unsigned stop = start + dataLen / ddpBytesPerLed;
   uint8_t* data = p->data;
   unsigned c = 0;
   if (p->flags & DDP_FLAGS_TIME) c = 4; //packet has timecode flag, we do not support it, but data starts 4 bytes later
@@ -69,7 +71,7 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
   }
 
   unsigned numLeds = stop - start; // stop >= start is guaranteed
-  unsigned maxDataIndex = numLeds * ddpChannelsPerLed; // validate bounds before accessing data array
+  unsigned maxDataIndex = numLeds * ddpBytesPerLed; // validate bounds before accessing data array
   if (maxDataIndex > dataLen) {
     DEBUG_PRINTLN(F("DDP packet data bounds exceeded, rejecting."));
     return;
@@ -79,6 +81,12 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
   realtimeLock(realtimeTimeoutMs, REALTIME_MODE_DDP);
 
   if (!realtimeOverride) {
+    if (ddp16) {
+      for (unsigned i = start; i < stop; i++, c += ddpBytesPerLed) {
+        const uint8_t *d = data + c;
+        setRealtimePixel16(i, (d[0] << 8) | d[1], (d[2] << 8) | d[3], (d[4] << 8) | d[5], ddpChannelsPerLed > 3 ? ((d[6] << 8) | d[7]) : 0);
+      }
+    } else
     for (unsigned i = start; i < stop; i++, c += ddpChannelsPerLed) {
       setRealtimePixel(i, data[c], data[c+1], data[c+2], ddpChannelsPerLed >3 ? data[c+3] : 0);
     }

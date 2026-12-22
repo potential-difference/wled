@@ -1683,7 +1683,10 @@ void WS2812FX::show() {
     uint32_t c = _pixels[i]; // need a copy, do not modify _pixels directly (no byte access allowed on ESP32)
     // apply gamma correction if enabled note: applying gamma after brightness has too much color loss
     // (buses that apply gamma themselves at higher resolution get the uncorrected color)
-    BusManager::setPixelColor(getMappedPixelIndex(i), c, c > 0 && !(realtimeMode && arlsDisableGammaCorrection));
+    const bool applyGamma = c > 0 && !(realtimeMode && arlsDisableGammaCorrection);
+    const uint16_t *c16 = realtimeMode ? realtimePixel16(i) : nullptr; // 16-bit realtime data (DDP), if any
+    if (c16) BusManager::setPixelColor16(getMappedPixelIndex(i), c, c16, applyGamma);
+    else     BusManager::setPixelColor(getMappedPixelIndex(i), c, applyGamma);
   }
   Bus::setCCT(oldCCT);  // restore old CCT for ABL adjustments
 

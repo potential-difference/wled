@@ -296,6 +296,9 @@ void setRealtimePixel(uint16_t i, byte r, byte g, byte b, byte w);
 //smooth_realtime.cpp
 void handleSmoothTest();
 void initSmoothServer();
+void setRealtimePixel16(uint16_t i, uint16_t r, uint16_t g, uint16_t b, uint16_t w);
+const uint16_t* realtimePixel16(unsigned i);
+void realtime16Off();
 void refreshNodeList();
 void sendSysInfoUDP();
 #ifndef WLED_DISABLE_ESPNOW

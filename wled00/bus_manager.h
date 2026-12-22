@@ -149,6 +149,7 @@ class Bus {
     virtual bool     appliesOwnGamma() const                    { return false; } // true if the bus applies gamma itself (skip 8-bit gamma32() in WS2812FX::show())
     virtual bool     needsSmoothRefresh() const                 { return false; } // true while the bus interpolates between realtime frames
     virtual void     prepareSmooth()                            {}                // get ready for smooth realtime (called every loop)
+    virtual bool     setPixelColor16(unsigned pix, const uint16_t *rgbw) { return false; } // 16-bit realtime pixel (0-65535); false = not taken, send 8-bit
 
     inline  bool     hasRGB() const                             { return _hasRgb; }
     inline  bool     hasWhite() const                           { return _hasWhite; }
@@ -277,6 +278,7 @@ class BusDigital : public Bus {
     void     prepareSmooth() override;
     void     setSmoothTarget16(unsigned pix, const uint16_t *rgbw); // 8.8 fixed point targets, bypasses 8-bit input (test fade)
     void     markSmoothFrame() { _smoothNewFrame = true; }
+    bool     setPixelColor16(unsigned pix, const uint16_t *rgbw) override;
     uint32_t smoothShowCount() const { return _smoothShows; }
     bool isI2S(); // true if this bus uses I2S driver
     void begin() override;
@@ -621,6 +623,7 @@ namespace BusManager {
   void        show();
   void        refreshSmooth();             // re-show buses that are interpolating between realtime frames (call every loop)
   [[gnu::hot]] void setPixelColor(unsigned pix, uint32_t c, bool applyGamma); // applies gamma32() unless the bus does it itself
+  void        setPixelColor16(unsigned pix, uint32_t c, const uint16_t *rgbw, bool applyGamma); // 16-bit where a bus takes it, else c
   bool        canAllShow();
   inline void setStatusPixel(uint32_t c) { for (auto &bus : busses) bus->setStatusPixel(c);}
   inline void setBrightness(uint8_t b)   { for (auto &bus : busses) bus->setBrightness(b); }
