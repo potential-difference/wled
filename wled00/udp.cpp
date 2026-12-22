@@ -598,8 +598,8 @@ void handleNotifications()
       return;
     }
 
-    //UDP realtime: 1 warls 2 drgb 3 drgbw 4 dnrgb 5 dnrgbw
-    if (udpIn[0] > 0 && udpIn[0] < 6) {
+    //UDP realtime: 1 warls 2 drgb 3 drgbw 4 dnrgb 5 dnrgbw, 6 dnrgb + 16-bit level (smooth realtime, see below)
+    if (udpIn[0] > 0 && udpIn[0] < 7) {
       realtimeIP = (isSupp) ? notifier2Udp.remoteIP() : notifierUdp.remoteIP();
       DEBUG_PRINTLN(realtimeIP);
       if (packetSize < 2) return;
@@ -630,6 +630,15 @@ void handleNotifications()
         unsigned id = ((udpIn[3] << 0) & 0xFF) + ((udpIn[2] << 8) & 0xFF00);
         for (size_t i = 4; i < packetSize -2 && id < totalLen; i += 3, id++) {
           setRealtimePixel(id, udpIn[i], udpIn[i+1], udpIn[i+2], 0);
+        }
+      } else if (udpIn[0] == 6 && packetSize > 9) { //dnrgb + level: [6][timeout][start hi][start lo][level hi][level lo] then RGB
+        // 8-bit colours times one 16-bit level for the whole packet: the level keeps full resolution on buses that
+        // take 16-bit pixels (smooth realtime strips), the rest get the 8-bit result
+        unsigned id = ((udpIn[3] << 0) & 0xFF) + ((udpIn[2] << 8) & 0xFF00);
+        const uint32_t level = (udpIn[4] << 8) | udpIn[5]; // 0-65535
+        for (size_t i = 6; i < packetSize -2 && id < totalLen; i += 3, id++) {
+          setRealtimePixel16(id, (udpIn[i] * 257U * level + 32767U) / 65535U, (udpIn[i+1] * 257U * level + 32767U) / 65535U,
+                                 (udpIn[i+2] * 257U * level + 32767U) / 65535U, 0);
         }
       } else if (udpIn[0] == 5 && packetSize > 8) { //dnrgbw
         unsigned id = ((udpIn[3] << 0) & 0xFF) + ((udpIn[2] << 8) & 0xFF00);
