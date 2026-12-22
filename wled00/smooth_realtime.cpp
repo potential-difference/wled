@@ -117,9 +117,7 @@ static void sendSmoothState(AsyncWebServerRequest *request) {
 }
 
 void initSmoothServer() {
-  server.on(F("/smooth"), HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send_P(200, FPSTR(CONTENT_TYPE_HTML), smoothPage);
-  });
+  // before /smooth, which would answer for every address that starts with /smooth/ too
   server.on(F("/smooth/set"), HTTP_GET, [](AsyncWebServerRequest *request){
     if (request->hasArg(F("src"))) {
       const uint8_t s = request->arg(F("src")).toInt();
@@ -145,6 +143,9 @@ void initSmoothServer() {
     }
     if (request->hasArg(F("save"))) configNeedsWrite = true; // also keeps the gamma and smoothing tick boxes
     sendSmoothState(request);
+  });
+  server.on(F("/smooth"), HTTP_GET, [](AsyncWebServerRequest *request){
+    request->send_P(200, FPSTR(CONTENT_TYPE_HTML), smoothPage);
   });
 }
 // AI: end
