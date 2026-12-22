@@ -275,6 +275,9 @@ class BusDigital : public Bus {
     bool     appliesOwnGamma() const override;
     bool     needsSmoothRefresh() const override;
     void     prepareSmooth() override;
+    void     setSmoothTarget16(unsigned pix, const uint16_t *rgbw); // 8.8 fixed point targets, bypasses 8-bit input (test fade)
+    void     markSmoothFrame() { _smoothNewFrame = true; }
+    uint32_t smoothShowCount() const { return _smoothShows; }
     bool isI2S(); // true if this bus uses I2S driver
     void begin() override;
     void cleanup();
@@ -304,6 +307,7 @@ class BusDigital : public Bus {
     uint8_t  _smoothABLBri;         // brightness limit from ABL for the newest frame (255 = none)
     bool     _smoothInterpolating;  // still moving from "from" to "to"
     bool     _smoothNewFrame;       // setPixelColor() wrote a new frame since the last show()
+    uint32_t _smoothShows;          // refresh counter (the test page shows refreshes per second)
 
     bool     smoothSupported() const;
     bool     smoothAllocate();
@@ -333,7 +337,16 @@ constexpr uint32_t BUSPWM_SMOOTH_MAX_US     = 150000;  // slower than ~7 fps: tr
 constexpr uint32_t BUSPWM_SMOOTH_DEFAULT_US = 33333;   // until measured: 30 fps
 // smooth realtime on digital strips (arlsSmoothStrips)
 constexpr unsigned BUSDIGITAL_SMOOTH_MAX_LEDS     = 600;  // longer strips refresh too slowly for temporal dithering
-constexpr uint32_t BUSDIGITAL_SMOOTH_MIN_REFRESH_US = 2000; // refresh at most 500 times a second
+// live-switchable choices (cfg.json if.live, and the /smooth test page in smooth_realtime.cpp)
+#define SMOOTH_DITHER_OFF    0  // round to 8 bits (only in-between frames and 16-bit gamma)
+#define SMOOTH_DITHER_COARSE 1  // dither, with coarser in-between steps near black
+#define SMOOTH_DITHER_FINE   2  // dither with 1/256 steps everywhere (Fadecandy-like)
+struct SmoothSettings {
+  uint8_t  dither       = SMOOTH_DITHER_COARSE;
+  bool     interpolate  = true;   // glide from one realtime frame to the next
+  uint16_t minRefreshUs = 2000;   // shortest time between strip refreshes (0 = as fast as the driver allows)
+};
+extern SmoothSettings smoothSettings;
 constexpr uint32_t BUSDIGITAL_SMOOTH_STEP_BLACK = 32;  // in-between steps of 1/8 level between 0 and 1
 constexpr uint32_t BUSDIGITAL_SMOOTH_STEP_LOW   = 8;   // 1/32 level between 1 and 8, finer above
 

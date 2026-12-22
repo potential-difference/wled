@@ -141,6 +141,7 @@ BusDigital::BusDigital(const BusConfig &bc)
 , _smoothABLBri(255)
 , _smoothInterpolating(false)
 , _smoothNewFrame(false)
+, _smoothShows(0)
 {
   DEBUGBUS_PRINTLN(F("Bus: Creating digital bus."));
   if (!isDigital(bc.type) || !bc.count) { DEBUGBUS_PRINTLN(F("Not digial or empty bus!")); return; }
@@ -315,7 +316,23 @@ bool BusDigital::appliesOwnGamma() const {
 
 // dithering needs continuous refresh, also when the picture is still; rate limited, and never waits for the driver
 bool BusDigital::needsSmoothRefresh() const {
-  return appliesOwnGamma() && micros() - _smoothLastShow >= BUSDIGITAL_SMOOTH_MIN_REFRESH_US && canShow();
+  return appliesOwnGamma() && micros() - _smoothLastShow >= smoothSettings.minRefreshUs && canShow();
+}
+
+// test fade with more than 8 bits: write targets (8.8 fixed point, 0-65280) straight into the ramp buffer
+void BusDigital::setSmoothTarget16(unsigned pix, const uint16_t *rgbw) {
+  if (!appliesOwnGamma() || pix >= _len) return;
+  if (_reversed) pix = _len - pix -1;
+  const uint32_t nowUs = micros();
+  const uint32_t elapsed = nowUs - _smoothFrameMicros;
+  const uint32_t t = (!_smoothInterpolating || elapsed >= _smoothFrameInterval) ? 65536U : (uint32_t)(((uint64_t)elapsed << 16) / _smoothFrameInterval);
+  uint16_t *px = _smoothBuf + pix * 8;
+  for (unsigned ch = 0; ch < 4; ch++) {
+    const int32_t from = px[ch], to = px[4+ch];
+    px[ch]   = from + (int32_t)(((int64_t)(to - from) * (int64_t)t) >> 16);
+    px[4+ch] = rgbw[ch] > 65280 ? 65280 : rgbw[ch];
+  }
+  _smoothNewFrame = true;
 }
 
 void BusDigital::smoothShow() {
@@ -324,12 +341,14 @@ void BusDigital::smoothShow() {
     _smoothNewFrame = false;
     _NPBbri = (_NPBbri * _bri) / 255; // as in show(), for getPixelColor()
     const uint32_t gapUs = nowUs - _smoothFrameMicros;
-    const bool ramp = gapUs >= BUSPWM_SMOOTH_MIN_US && gapUs <= BUSPWM_SMOOTH_MAX_US; // else first frame, or the source paused
+    const bool ramp = smoothSettings.interpolate && gapUs >= BUSPWM_SMOOTH_MIN_US && gapUs <= BUSPWM_SMOOTH_MAX_US; // else first frame, or the source paused
     if (ramp) _smoothFrameInterval = (_smoothFrameInterval * 3 + gapUs) / 4; // follow the source's frame rate
     _smoothFrameMicros = nowUs;
     _smoothInterpolating = ramp;
   }
   _smoothLastShow = nowUs;
+  _smoothShows++;
+  const uint8_t dither = smoothSettings.dither;
 
   // gamma table (16-bit output), rebuilt when the gamma setting changes
   const bool useGamma = gammaCorrectCol && !arlsDisableGammaCorrection;
@@ -356,9 +375,16 @@ void BusDigital::smoothShow() {
       const uint32_t idx = v >> 8, frac = v & 0xFF;
       const uint32_t lin = (_smoothGammaLut[idx] * (256 - frac) + _smoothGammaLut[idx+1] * frac) >> 8; // 0-65535
       uint32_t target = (lin * scale) >> 8; // 8.8 fixed point output level
-      // coarser in-between steps near black: a slow 0/1 pattern there reads as flicker, higher up it can't be seen
-      if (target < 256)       target = (target + (BUSDIGITAL_SMOOTH_STEP_BLACK/2)) & ~(BUSDIGITAL_SMOOTH_STEP_BLACK-1);
-      else if (target < 2048) target = (target + (BUSDIGITAL_SMOOTH_STEP_LOW/2)) & ~(BUSDIGITAL_SMOOTH_STEP_LOW-1);
+      if (dither == SMOOTH_DITHER_OFF) { // nearest 8-bit level
+        const uint32_t o = (target + 128) >> 8;
+        out[ch] = o > 255 ? 255 : o;
+        continue;
+      }
+      if (dither == SMOOTH_DITHER_COARSE) {
+        // coarser in-between steps near black: a slow 0/1 pattern there reads as flicker, higher up it can't be seen
+        if (target < 256)       target = (target + (BUSDIGITAL_SMOOTH_STEP_BLACK/2)) & ~(BUSDIGITAL_SMOOTH_STEP_BLACK-1);
+        else if (target < 2048) target = (target + (BUSDIGITAL_SMOOTH_STEP_LOW/2)) & ~(BUSDIGITAL_SMOOTH_STEP_LOW-1);
+      }
       const uint32_t acc = target + err[ch]; // add what earlier refreshes could not show
       uint32_t o = acc >> 8;
       if (o > 255) o = 255;

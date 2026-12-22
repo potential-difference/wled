@@ -67,7 +67,8 @@ void WLED::loop()
   #endif
   handleImprovWifiScan();
   handleNotifications();
-  BusManager::refreshSmooth(); // in-between steps for smooth realtime PWM outputs
+  handleSmoothTest();          // built-in test fade of the /smooth page
+  BusManager::refreshSmooth(); // in-between steps and dithering for smooth realtime outputs
   handleTransitions();
   #ifdef WLED_ENABLE_DMX
   handleDMXOutput();

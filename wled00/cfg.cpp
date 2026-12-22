@@ -620,6 +620,9 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   CJSON(arlsDisableGammaCorrection, if_live[F("no-gc")]); // false
   CJSON(arlsSmoothPWM, if_live[F("smooth")]); // false
   CJSON(arlsSmoothStrips, if_live[F("smoothdig")]); // false
+  CJSON(smoothSettings.dither, if_live[F("smoothdith")]);
+  CJSON(smoothSettings.interpolate, if_live[F("smoothint")]);
+  CJSON(smoothSettings.minRefreshUs, if_live[F("smoothrf")]);
   CJSON(arlsOffset, if_live[F("offset")]); // 0
 
 #ifndef WLED_DISABLE_ALEXA
@@ -1150,6 +1153,9 @@ void serializeConfig(JsonObject root) {
   if_live[F("no-gc")] = arlsDisableGammaCorrection;
   if_live[F("smooth")] = arlsSmoothPWM;
   if_live[F("smoothdig")] = arlsSmoothStrips;
+  if_live[F("smoothdith")] = smoothSettings.dither;
+  if_live[F("smoothint")] = smoothSettings.interpolate;
+  if_live[F("smoothrf")] = smoothSettings.minRefreshUs;
   if_live[F("offset")] = arlsOffset;
 
 #ifndef WLED_DISABLE_ALEXA
