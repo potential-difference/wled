@@ -24,17 +24,19 @@ namespace {
   constexpr uint32_t TEST_FRAME_MS = 22; // 45 fps, like the sketch
 
   // what was last saved to cfg.json (or loaded at boot), so the page can say when choices differ
-  struct Saved { bool on; uint8_t dith; bool interp; uint16_t rf; bool gammaOff; float gamma; };
+  struct Saved { bool on; uint8_t dith; bool interp; uint16_t rf; bool gammaOff; float gamma; uint8_t liveBri; };
   Saved saved;
   bool savedKnown = false;
+  volatile bool restoreBri = false;
+  uint8_t liveBri() { return arlsForceMaxBri ? arlsLiveBri : 0; }
   Saved currentChoices() {
     return { arlsSmoothStrips, smoothSettings.dither, smoothSettings.interpolate, smoothSettings.minRefreshUs,
-             arlsDisableGammaCorrection, gammaCorrectVal };
+             arlsDisableGammaCorrection, gammaCorrectVal, liveBri() };
   }
   bool differsFromSaved() {
     const Saved c = currentChoices();
     return c.on != saved.on || c.dith != saved.dith || c.interp != saved.interp || c.rf != saved.rf ||
-           c.gammaOff != saved.gammaOff || (!c.gammaOff && c.gamma != saved.gamma);
+           c.liveBri != saved.liveBri || c.gammaOff != saved.gammaOff || (!c.gammaOff && c.gamma != saved.gamma);
   }
 
   const float testColors[3][4] = {
@@ -45,6 +47,7 @@ namespace {
 }
 
 void handleSmoothTest() {
+  if (restoreBri) { restoreBri = false; applyBri(); } // back to WLED's own brightness while realtime plays
   if (!testSource) return;
   const uint32_t now = millis();
   if (now - testLastFrame < TEST_FRAME_MS) return;
@@ -92,7 +95,10 @@ border-radius:6px;padding:9px 12px;margin:2px;font-size:15px}button.on{backgroun
 <div class="row"><div class="l">Glide between frames</div>
 <button data-k="interp" data-v="0">Off</button><button data-k="interp" data-v="1">On</button></div>
 <div class="row"><div class="l">Gamma (saving this also changes how the sketch looks on this controller)</div>
-<button data-k="gamma" data-v="0">Off</button><button data-k="gamma" data-v="2.2">2.2</button><button data-k="gamma" data-v="2.8">2.8</button></div>
+<button data-k="gamma" data-v="0">Off</button><button data-k="gamma" data-v="1.8">1.8</button><button data-k="gamma" data-v="2">2.0</button><button data-k="gamma" data-v="2.2">2.2</button><button data-k="gamma" data-v="2.8">2.8</button></div>
+<div class="row"><div class="l">Brightness while live data or a fade plays (presets keep their own): <span id="lb"></span></div>
+<button data-k="lbri" data-v="0">Same as WLED</button><button data-k="lbri" data-v="64">64</button><button data-k="lbri" data-v="128">128</button><button data-k="lbri" data-v="192">192</button><button data-k="lbri" data-v="255">255</button><br>
+<input id="ls" type="range" min="1" max="255" style="width:300px;max-width:95%"></div>
 <div class="row"><div class="l">Refresh limit</div>
 <button data-k="rf" data-v="2000">500/s</button><button data-k="rf" data-v="1000">1000/s</button><button data-k="rf" data-v="0">No limit</button></div>
 <div class="row"><div class="l">Fade colour</div>
@@ -107,10 +113,11 @@ var st={},lastN=0,lastT=0;
 function show(s){st=s;document.querySelectorAll('button[data-k]').forEach(function(b){
  var k=b.dataset.k;if(k=='save')return;b.className=(String(s[k])==b.dataset.v)?'on':'';});
  var now=Date.now(),rate='';if(lastT&&s.n>=lastN)rate=Math.round((s.n-lastN)*1000/(now-lastT))+' refreshes/s';
- lastN=s.n;lastT=now;var sv=document.getElementById('sv');
+ lastN=s.n;lastT=now;document.getElementById('lb').textContent=s.lbri||'same as WLED';if(document.activeElement!=ls)ls.value=s.lbri||s.bri;var sv=document.getElementById('sv');
  if(s.saved){sv.textContent='Saved';sv.style.color='#0c8';}else if(sv.textContent!='Saved'||s.dirty){sv.textContent=s.dirty?'Not saved: choices differ from the saved ones':'Same as saved';sv.style.color=s.dirty?'#fa0':'#aaa';}document.getElementById('info').textContent=(rate||'measuring...')+' on the longest strip ('+s.len+' LEDs), brightness '+s.bri+(s.rt?'':', no live data');}
 function get(q){fetch('/smooth/set'+(q||'')).then(function(r){return r.json()}).then(show);}
 document.querySelectorAll('button[data-k]').forEach(function(b){b.onclick=function(){get('?'+b.dataset.k+'='+b.dataset.v);};});
+var ls=document.getElementById('ls');ls.onchange=function(){get('?lbri='+ls.value);ls.blur();};
 get();setInterval(get,1000);
 </script></body></html>)=====";
 
@@ -124,11 +131,12 @@ static void sendSmoothState(AsyncWebServerRequest *request, bool justSaved = fal
     shows = static_cast<BusDigital*>(bus)->smoothShowCount();
   }
   const float g = (gammaCorrectCol && !arlsDisableGammaCorrection) ? gammaCorrectVal : 0.0f;
+  const unsigned g10 = g * 10.0f + 0.5f; // one decimal
   char buf[320];
-  snprintf_P(buf, sizeof(buf), PSTR("{\"src\":%u,\"on\":%u,\"dith\":%u,\"interp\":%u,\"gamma\":%s,\"rf\":%u,\"col\":%u,\"peak\":%u,\"secs\":%u,\"n\":%u,\"len\":%u,\"bri\":%u,\"rt\":%u,\"dirty\":%u,\"saved\":%u}"),
+  snprintf_P(buf, sizeof(buf), PSTR("{\"src\":%u,\"on\":%u,\"dith\":%u,\"interp\":%u,\"gamma\":%u.%u,\"rf\":%u,\"col\":%u,\"peak\":%u,\"secs\":%u,\"n\":%u,\"len\":%u,\"bri\":%u,\"rt\":%u,\"dirty\":%u,\"saved\":%u,\"lbri\":%u}"),
     testSource, arlsSmoothStrips, smoothSettings.dither, smoothSettings.interpolate,
-    g == 0.0f ? "0" : (g < 2.5f ? "2.2" : "2.8"), smoothSettings.minRefreshUs,
-    testColor, testPeak, testSeconds, shows, len, bri, realtimeMode != REALTIME_MODE_INACTIVE, differsFromSaved(), justSaved);
+    g10 / 10, g10 % 10, smoothSettings.minRefreshUs,
+    testColor, testPeak, testSeconds, shows, len, realtimeMode ? strip.getBrightness() : bri, realtimeMode != REALTIME_MODE_INACTIVE, differsFromSaved(), justSaved, liveBri());
   request->send(200, FPSTR(CONTENT_TYPE_JSON), buf);
 }
 
@@ -157,8 +165,15 @@ void initSmoothServer() {
         NeoGammaWLEDMethod::calcGammaTable(gammaCorrectVal); // plain WLED uses these tables
       }
     }
+    if (request->hasArg(F("lbri"))) { // 0: the same brightness as WLED
+      const int v = constrain(request->arg(F("lbri")).toInt(), 0, 255);
+      arlsForceMaxBri = v > 0;
+      if (v > 0) arlsLiveBri = v;
+      else restoreBri = true;
+    }
     const bool save = request->hasArg(F("save"));
     if (save) {
+      if (arlsForceMaxBri) arlsMaxBri = arlsLiveBri;
       configNeedsWrite = true; // also keeps the gamma and smoothing tick boxes
       saved = currentChoices(); savedKnown = true;
     }

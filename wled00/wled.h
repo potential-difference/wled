@@ -452,6 +452,8 @@ WLED_GLOBAL byte alexaNumPresets _INIT(0);                        // number of p
 WLED_GLOBAL uint16_t realtimeTimeoutMs _INIT(2500);               // ms timeout of realtime mode before returning to normal mode
 WLED_GLOBAL int arlsOffset _INIT(0);                              // realtime LED offset
 WLED_GLOBAL bool arlsDisableGammaCorrection _INIT(true);          // activate if gamma correction is handled by the source
+WLED_GLOBAL byte arlsMaxBri _INIT(255);                           // saved brightness for realtime data, used if arlsForceMaxBri is on
+WLED_GLOBAL byte arlsLiveBri _INIT(255);                          // the one in use now ("livebri" in /json/state), back to arlsMaxBri after a restart
 WLED_GLOBAL bool arlsForceMaxBri _INIT(false);                    // enable to force max brightness if source has very dark colors that would be black
 WLED_GLOBAL bool arlsSmoothStrips _INIT(false);                   // digital strips: interpolate between realtime frames, 16-bit gamma, temporal dithering
 WLED_GLOBAL bool arlsSmoothPWM _INIT(false);                      // PWM outputs: interpolate between realtime frames and apply gamma at full PWM resolution

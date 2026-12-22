@@ -434,7 +434,7 @@ void realtimeLock(uint32_t timeoutMs, byte md)
   realtimeMode = md;
 
   if (realtimeOverride) return;
-  if (arlsForceMaxBri) strip.setBrightness(255, true);
+  if (arlsForceMaxBri) strip.setBrightness(arlsLiveBri, true);
   if (briT > 0 && md == REALTIME_MODE_GENERIC) strip.show();
 }
 

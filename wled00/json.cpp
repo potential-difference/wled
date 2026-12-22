@@ -445,6 +445,9 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
     realtimeOverride = REALTIME_OVERRIDE_NONE;  // ignore request for override if using main segment only
   }
 
+  const int liveBri = root[F("livebri")] | 0; // brightness for realtime data, not saved
+  if (liveBri > 0 && liveBri <= 255) arlsLiveBri = liveBri;
+
   if (root.containsKey("live")) {
     if (root["live"].as<bool>()) {
       jsonTransitionOnce = true;
@@ -663,6 +666,7 @@ void serializeState(JsonObject root, bool forPreset, bool includeBri, bool segme
     udpn[F("rgrp")] = receiveGroups;
 
     root[F("lor")] = realtimeOverride;
+    root[F("livebri")] = arlsLiveBri;
   }
 
   root[F("mainseg")] = strip.getMainSegmentId();

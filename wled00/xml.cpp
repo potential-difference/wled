@@ -522,6 +522,7 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     printSetFormValue(settingsScript,PSTR("DM"),DMXMode);
     printSetFormValue(settingsScript,PSTR("ET"),realtimeTimeoutMs);
     printSetFormCheckbox(settingsScript,PSTR("FB"),arlsForceMaxBri);
+    printSetFormValue(settingsScript,PSTR("FM"),arlsMaxBri);
     printSetFormCheckbox(settingsScript,PSTR("RG"),arlsDisableGammaCorrection);
     printSetFormCheckbox(settingsScript,PSTR("RS"),arlsSmoothPWM);
     printSetFormCheckbox(settingsScript,PSTR("RQ"),arlsSmoothStrips);

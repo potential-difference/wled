@@ -618,6 +618,9 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   #endif
 
   CJSON(arlsForceMaxBri, if_live[F("maxbri")]);
+  CJSON(arlsMaxBri, if_live["bri"]); // 255
+  if (arlsMaxBri == 0) arlsMaxBri = 255; // 0 would hide all realtime data
+  arlsLiveBri = arlsMaxBri;
   CJSON(arlsDisableGammaCorrection, if_live[F("no-gc")]); // false
   CJSON(arlsSmoothPWM, if_live[F("smooth")]); // false
   CJSON(arlsSmoothStrips, if_live[F("smoothdig")]); // false
@@ -1152,6 +1155,7 @@ void serializeConfig(JsonObject root) {
 
   if_live[F("timeout")] = realtimeTimeoutMs / 100;
   if_live[F("maxbri")] = arlsForceMaxBri;
+  if_live["bri"] = arlsMaxBri;
   if_live[F("no-gc")] = arlsDisableGammaCorrection;
   if_live[F("smooth")] = arlsSmoothPWM;
   if_live[F("smoothdig")] = arlsSmoothStrips;
