@@ -347,6 +347,7 @@ struct SmoothSettings {
   uint8_t  dither       = SMOOTH_DITHER_COARSE;
   bool     interpolate  = true;   // glide from one realtime frame to the next
   uint16_t minRefreshUs = 2000;   // shortest time between strip refreshes (0 = as fast as the driver allows)
+  bool     effects      = false;  // smooth WLED's own effects and presets too, not only realtime data
 };
 extern SmoothSettings smoothSettings;
 constexpr uint32_t BUSDIGITAL_SMOOTH_STEP_BLACK = 32;  // in-between steps of 1/8 level between 0 and 1

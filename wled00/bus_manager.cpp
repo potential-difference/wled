@@ -290,6 +290,9 @@ void BusDigital::setStatusPixel(uint32_t c) {
 uint16_t BusDigital::_smoothGammaLut[257];
 float    BusDigital::_smoothLutGamma = 0.0f;
 
+// what gets smoothed: realtime data, and with smoothSettings.effects WLED's own effects as well
+static inline bool smoothWanted() { return realtimeMode != REALTIME_MODE_INACTIVE || smoothSettings.effects; }
+
 // 8-bit RGB(W) types without CCT; 16-bit chips already have the resolution and single channel ICs share pixels
 bool BusDigital::smoothSupported() const {
   return !hasCCT() && !is16bit() && _type != TYPE_WS2812_1CH_X3 && _len <= BUSDIGITAL_SMOOTH_MAX_LEDS;
@@ -297,7 +300,7 @@ bool BusDigital::smoothSupported() const {
 
 // called every loop: get the buffers ready before the first realtime frame, so no frame is half handled
 void BusDigital::prepareSmooth() {
-  if (!_smoothBuf && _valid && arlsSmoothStrips && realtimeMode != REALTIME_MODE_INACTIVE && smoothSupported()) smoothAllocate();
+  if (!_smoothBuf && _valid && arlsSmoothStrips && smoothWanted() && smoothSupported()) smoothAllocate();
 }
 
 bool BusDigital::smoothAllocate() {
@@ -311,7 +314,7 @@ bool BusDigital::smoothAllocate() {
 
 // true while realtime data drives this strip and smoothing is on: skip 8-bit gamma32(), store frames for smoothShow()
 bool BusDigital::appliesOwnGamma() const {
-  return arlsSmoothStrips && realtimeMode != REALTIME_MODE_INACTIVE && _valid && _smoothBuf;
+  return arlsSmoothStrips && smoothWanted() && _valid && _smoothBuf;
 }
 
 // dithering needs continuous refresh, also when the picture is still; rate limited, and never waits for the driver
@@ -371,7 +374,7 @@ void BusDigital::smoothShow() {
   const uint8_t dither = smoothSettings.dither;
 
   // gamma table (16-bit output), rebuilt when the gamma setting changes
-  const bool useGamma = gammaCorrectCol && !arlsDisableGammaCorrection;
+  const bool useGamma = gammaCorrectCol && !(realtimeMode && arlsDisableGammaCorrection);
   const float g = useGamma ? gammaCorrectVal : 1.0f;
   if (g != _smoothLutGamma) {
     for (unsigned i = 0; i < 256; i++) _smoothGammaLut[i] = (uint16_t)(powf(i / 255.0f, g) * 65535.0f + 0.5f);
@@ -382,7 +385,7 @@ void BusDigital::smoothShow() {
   const uint32_t elapsed = nowUs - _smoothFrameMicros;
   const uint32_t t = (!_smoothInterpolating || elapsed >= _smoothFrameInterval) ? 65536U : (uint32_t)(((uint64_t)elapsed << 16) / _smoothFrameInterval);
   if (t >= 65536U) _smoothInterpolating = false;
-  const uint32_t scale = ((uint32_t)_bri * _smoothABLBri) / 255 + 1; // 1-256: brightness and current limit
+  const uint32_t scale = _bri ? ((uint32_t)_bri * _smoothABLBri) / 255 + 1 : 0; // 0-256: brightness and current limit. 0 when off, or it would still glow a little
   const unsigned numCh = hasWhite() ? 4 : 3;
 
   for (unsigned pix = 0; pix < _len; pix++) {
@@ -698,7 +701,7 @@ void BusPwm::setPixelColor(unsigned pix, uint32_t c) {
   const unsigned numPins = numPWMPins(_type);
   const uint32_t nowUs = micros();
   const uint32_t gapUs = nowUs - _frameMicros;
-  const bool smooth = appliesOwnGamma() && realtimeMode != REALTIME_MODE_INACTIVE;
+  const bool smooth = appliesOwnGamma() && smoothWanted();
   const bool ramp = smooth && gapUs >= BUSPWM_SMOOTH_MIN_US && gapUs <= BUSPWM_SMOOTH_MAX_US; // too long a gap: first frame, or the source paused
   if (ramp) _frameInterval = (_frameInterval * 3 + gapUs) / 4; // follow the source's frame rate (moving average)
   for (unsigned i = 0; i < numPins; i++) {
